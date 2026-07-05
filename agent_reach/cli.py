@@ -352,6 +352,27 @@ def _cmd_install(args):
         print("Dry run complete. No changes were made.")
 
 
+def _find_project_claude_dir():
+    """Walk up from cwd looking for a project-local `.claude/` marker.
+
+    Mirrors Claude Code's own project vs. user scoping: a `.claude/` folder
+    in cwd or an ancestor means we're inside a project, so the skill should
+    install to `<project>/.claude/skills` instead of `~/.claude/skills`.
+    Stops at the home directory boundary so a bare `~/.claude` is never
+    mistaken for a project marker.
+    """
+    home = os.path.expanduser("~")
+    current = os.path.abspath(os.getcwd())
+    while current != home:
+        if os.path.isdir(os.path.join(current, ".claude")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+    return None
+
+
 def _install_skill(force: bool = True):
     """Install Agent Reach as an agent skill (OpenClaw / Claude Code / .agents)."""
     import os
@@ -424,11 +445,20 @@ def _install_skill(force: bool = True):
             print(f"  Warning: Could not install skill: {e}")
             return None
 
+    # Project-local `.claude/skills` takes priority over `~/.claude/skills`
+    # when run from inside a project (see issue #333): it keeps the skill
+    # scoped to that project instead of activating it machine-wide.
+    project_root = _find_project_claude_dir()
+    if project_root:
+        claude_skill_dir = os.path.join(project_root, ".claude", "skills")
+    else:
+        claude_skill_dir = os.path.expanduser("~/.claude/skills")
+
     # Determine skill install path (priority: .agents > openclaw > claude)
     skill_dirs = [
         os.path.expanduser("~/.agents/skills"),      # Generic agents (priority)
         os.path.expanduser("~/.openclaw/skills"),    # OpenClaw
-        os.path.expanduser("~/.claude/skills"),      # Claude Code (if exists)
+        claude_skill_dir,                            # Claude Code (project-local if detected, else user-global)
     ]
 
     # Insert OPENCLAW_HOME path at the beginning if environment variable is set
@@ -438,11 +468,21 @@ def _install_skill(force: bool = True):
 
     installed = False
     for skill_dir in skill_dirs:
-        if os.path.isdir(skill_dir):
+        # A detected project-local .claude dir should get the skill even
+        # though its skills/ subfolder doesn't exist yet.
+        is_project_claude = skill_dir == claude_skill_dir and project_root is not None
+        if os.path.isdir(skill_dir) or is_project_claude:
             target = os.path.join(skill_dir, "agent-reach")
             status = _copy_skill_dir(target)
             if status:
-                platform_name = "Agent" if ".agents" in skill_dir else "OpenClaw" if "openclaw" in skill_dir else "Claude Code"
+                if ".agents" in skill_dir:
+                    platform_name = "Agent"
+                elif "openclaw" in skill_dir:
+                    platform_name = "OpenClaw"
+                elif is_project_claude:
+                    platform_name = "Claude Code (project)"
+                else:
+                    platform_name = "Claude Code"
                 if status == "preserved":
                     print(f"Skill already installed for {platform_name}, preserving existing files: {target}")
                 else:
@@ -479,6 +519,13 @@ def _uninstall_skill():
         skill_dirs.insert(
             0,
             (os.path.join(openclaw_home, ".openclaw", "skills", "agent-reach"), "OpenClaw"),
+        )
+
+    # Also check a project-local .claude/skills install (see issue #333)
+    project_root = _find_project_claude_dir()
+    if project_root:
+        skill_dirs.append(
+            (os.path.join(project_root, ".claude", "skills", "agent-reach"), "Claude Code (project)")
         )
 
     removed = False
@@ -1415,6 +1462,13 @@ def _cmd_uninstall(args):
         ("~/.claude/skills/agent-reach", "Claude Code"),
         ("~/.agents/skills/agent-reach", "Agent"),
     ]
+
+    # Also check a project-local .claude/skills install (see issue #333)
+    project_root = _find_project_claude_dir()
+    if project_root:
+        skill_dirs.append(
+            (os.path.join(project_root, ".claude", "skills", "agent-reach"), "Claude Code (project)")
+        )
 
     for skill_path_template, platform_name in skill_dirs:
         skill_path = os.path.expanduser(skill_path_template)

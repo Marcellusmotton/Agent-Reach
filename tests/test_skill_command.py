@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_reach.cli import _install_skill, _uninstall_skill
+from agent_reach.cli import _find_project_claude_dir, _install_skill, _uninstall_skill
 
 
 class TestSkillCommand(unittest.TestCase):
@@ -119,6 +119,58 @@ class TestSkillCommand(unittest.TestCase):
             self.assertTrue(
                 os.path.exists(os.path.join(skill_parent, "agent-reach", "references"))
             )
+
+    def test_find_project_claude_dir_detects_ancestor_marker(self):
+        """Should find a `.claude/` dir in a parent when run from a nested cwd."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project_root = os.path.join(tmpdir, "myproject")
+            os.makedirs(os.path.join(project_root, ".claude"))
+            nested_cwd = os.path.join(project_root, "src", "nested")
+            os.makedirs(nested_cwd)
+
+            with patch("agent_reach.cli.os.getcwd", return_value=nested_cwd), patch(
+                "agent_reach.cli.os.path.expanduser",
+                side_effect=lambda p: p.replace("~", tmpdir),
+            ):
+                self.assertEqual(_find_project_claude_dir(), project_root)
+
+    def test_find_project_claude_dir_none_outside_project(self):
+        """Should return None when no `.claude/` marker exists up to the home boundary."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            home = os.path.join(tmpdir, "home")
+            cwd = os.path.join(home, "somewhere", "else")
+            os.makedirs(cwd)
+
+            with patch("agent_reach.cli.os.getcwd", return_value=cwd), patch(
+                "agent_reach.cli.os.path.expanduser", return_value=home
+            ):
+                self.assertIsNone(_find_project_claude_dir())
+
+    def test_install_skill_prefers_project_local_claude_dir(self):
+        """_install_skill should install into <project>/.claude/skills when detected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            home = os.path.join(tmpdir, "home")
+            os.makedirs(home)
+            project_root = os.path.join(tmpdir, "myproject")
+            os.makedirs(os.path.join(project_root, ".claude"))
+
+            # Also create a user-global ~/.claude/skills to prove project-local wins.
+            user_claude_skills = os.path.join(home, ".claude", "skills")
+            os.makedirs(user_claude_skills)
+
+            with patch("agent_reach.cli.os.getcwd", return_value=project_root), patch(
+                "agent_reach.cli.os.path.expanduser",
+                side_effect=lambda p: p.replace("~", home),
+            ), patch.dict(os.environ, {}, clear=False):
+                env = os.environ.copy()
+                env.pop("OPENCLAW_HOME", None)
+                with patch.dict(os.environ, env, clear=True):
+                    _install_skill()
+
+            project_target = os.path.join(project_root, ".claude", "skills", "agent-reach", "SKILL.md")
+            user_target = os.path.join(user_claude_skills, "agent-reach", "SKILL.md")
+            self.assertTrue(os.path.exists(project_target))
+            self.assertFalse(os.path.exists(user_target))
 
 
 if __name__ == "__main__":
